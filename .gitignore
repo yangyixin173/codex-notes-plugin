@@ -1,0 +1,16 @@
+# User highlights, notes, and custom color settings (never commit personal data)
+data/
+*笔记备份*.md
+
+# Runtime PID, logs, and temporary files
+.runtime/
+*.log
+*.pid
+*.tmp
+*.bak
+
+# macOS metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*

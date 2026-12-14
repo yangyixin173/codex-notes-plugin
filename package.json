@@ -1,0 +1,17 @@
+{
+  "name": "codex-notes-highlighter",
+  "version": "0.0.1",
+  "description": "Zero-intrusion multi-color highlighter, custom HEX palette, 4 highlight styles, inline notes & timeline drawer for OpenAI Codex / ChatGPT macOS desktop app.",
+  "type": "module",
+  "license": "MIT",
+  "os": [
+    "darwin"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node ./runtime/daemon.mjs",
+    "teardown": "node ./runtime/teardown-cdp.mjs"
+  }
+}

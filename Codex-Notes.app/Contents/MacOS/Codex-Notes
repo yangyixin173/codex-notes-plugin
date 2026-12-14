@@ -1,0 +1,4 @@
+#!/bin/zsh
+PLUGIN_DIR="${0:A:h:h:h:h}"
+nohup /bin/zsh "$PLUGIN_DIR/启动 Codex 高亮笔记.command" >/dev/null 2>&1 &
+exit 0
