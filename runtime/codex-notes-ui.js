@@ -17,6 +17,7 @@
   const PREFS_KEY = '__codex_notes_ui_prefs_v1__';
   const ROOT_ID = 'codex-notes-plugin-root';
   const GEOM_ID = 'codex-notes-geometry-layer';
+  const GEOM_SIDE_ID = 'codex-notes-geometry-side';
   const STYLE_ID = 'codex-notes-plugin-style';
   const DYN_STYLE_ID = 'codex-notes-plugin-dyn-style';
   let lastStaticCssKey = '';
@@ -97,10 +98,13 @@
   let drawerOpen = false;
   let settingsModalOpen = false;
   let activeTab = 'current'; // 'current' | 'all'
+  let scopeFilter = 'all'; // 'all' | 'visible' | 'main' | 'side'
   let filterColor = 'all'; // 'all' | 'noted' | colorId
   let searchQuery = '';
+  let collapsedDialogGroups = new Set();
   let pendingSelection = null;
-  let resolvedAnchors = new Map(); // itemId -> { item, range }
+  let resolvedAnchors = new Map(); // itemId -> { item, range, paneKind }
+  let lastResolvedSig = '';
   let registeredCssHighlightNames = new Set();
   let reanchorTimer = null;
   let overlayRaf = null;
@@ -159,6 +163,7 @@
         defaultColor,
         showMarginBadges: parsed.showMarginBadges !== false,
         pillTop: typeof parsed.pillTop === 'number' ? parsed.pillTop : 54,
+        drawerSort: parsed.drawerSort === 'document' ? 'document' : 'newest',
       };
     } catch (_) {
       return {
@@ -167,6 +172,7 @@
         defaultColor: 'c_lavender',
         showMarginBadges: true,
         pillTop: 54,
+        drawerSort: 'newest',
       };
     }
   }
@@ -390,15 +396,20 @@
     }
 
     const css = `
-      /* Clipped Geometry Layer for Half-Coverage (半覆盖) & Crisp Underline (下划线) */
-      #${GEOM_ID} {
+      /* Clipped Geometry Layers for Half-Coverage (半覆盖) & Crisp Underline (下划线) in Main Chat + Side Chat */
+      #${GEOM_ID}, #${GEOM_SIDE_ID} {
         position: fixed;
         pointer-events: none;
         overflow: hidden;
-        z-index: 2;
         mix-blend-mode: multiply;
       }
-      #${GEOM_ID}[data-cn-dark="1"] {
+      #${GEOM_ID} {
+        z-index: 2;
+      }
+      #${GEOM_SIDE_ID} {
+        z-index: 42;
+      }
+      #${GEOM_ID}[data-cn-dark="1"], #${GEOM_SIDE_ID}[data-cn-dark="1"] {
         mix-blend-mode: normal;
       }
       .cn-geom-half {
@@ -1165,8 +1176,14 @@
         gap: 7px;
         border-bottom: 1px solid var(--cn-border);
       }
+      .cn-search-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
       .cn-search-input {
-        width: 100%;
+        flex: 1;
+        min-width: 0;
         padding: 6px 10px;
         border-radius: 8px;
         border: 1px solid var(--cn-border);
@@ -1178,10 +1195,51 @@
       .cn-search-input:focus {
         border-color: var(--cn-accent);
       }
+      .cn-sort-btn {
+        flex-shrink: 0;
+        border: 1px solid var(--cn-border);
+        background: var(--cn-bg-solid);
+        color: var(--cn-text);
+        font-size: 11px;
+        font-weight: 500;
+        padding: 5px 8px;
+        border-radius: 8px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .cn-sort-btn:hover {
+        background: var(--cn-surface-hover);
+      }
+      .cn-scope-pills {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex-wrap: wrap;
+      }
+      .cn-scope-chip {
+        border: 1px solid var(--cn-border);
+        background: var(--cn-surface);
+        color: var(--cn-text-muted);
+        font-size: 11px;
+        padding: 2px 7px;
+        border-radius: 7px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .cn-scope-chip:hover {
+        background: var(--cn-surface-hover);
+        color: var(--cn-text);
+      }
+      .cn-scope-chip[data-active="1"] {
+        background: var(--cn-text);
+        border-color: var(--cn-text);
+        color: var(--cn-bg-solid);
+        font-weight: 600;
+      }
       .cn-filter-pills {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         flex-wrap: wrap;
       }
       .cn-filter-chip {
@@ -1206,6 +1264,92 @@
         flex-direction: column;
         gap: 9px;
       }
+      .cn-list-divider {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 6px 0 2px;
+        font-size: 11px;
+        color: var(--cn-text-muted);
+        user-select: none;
+      }
+      .cn-list-divider::before,
+      .cn-list-divider::after {
+        content: "";
+        flex: 1;
+        height: 1px;
+        background: var(--cn-border);
+      }
+      .cn-dialog-group {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .cn-dialog-group + .cn-dialog-group {
+        margin-top: 4px;
+      }
+      .cn-dialog-group-head {
+        width: 100%;
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 10px;
+        border-radius: 9px;
+        border: 1px solid var(--cn-border);
+        background: var(--cn-bg-solid);
+        color: var(--cn-text);
+        font-size: 12px;
+        font-weight: 600;
+        text-align: left;
+        cursor: pointer;
+        transition: background 0.12s ease;
+      }
+      .cn-dialog-group-head:hover {
+        background: var(--cn-surface-hover);
+      }
+      .cn-dialog-group[data-unloaded="1"] .cn-dialog-group-head {
+        opacity: 0.78;
+        border-style: dashed;
+      }
+      .cn-dialog-group-title-wrap {
+        display: flex;
+        align-items: flex-start;
+        gap: 5px;
+        min-width: 0;
+        flex: 1;
+        line-height: 1.38;
+        word-break: break-word;
+      }
+      .cn-dialog-caret {
+        font-size: 10px;
+        color: var(--cn-text-muted);
+        margin-top: 2px;
+        flex-shrink: 0;
+      }
+      .cn-dialog-group-badges {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+        margin-top: 1px;
+      }
+      .cn-dialog-count {
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: var(--cn-surface);
+        color: var(--cn-text-muted);
+      }
+      .cn-dialog-group-body {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        padding-left: 6px;
+        border-left: 2px solid var(--cn-border);
+        margin-left: 5px;
+      }
       .cn-empty {
         text-align: center;
         padding: 36px 16px;
@@ -1220,10 +1364,17 @@
         background: var(--cn-surface);
         border: 1px solid var(--cn-border);
         cursor: pointer;
-        transition: background 0.12s ease;
+        transition: background 0.12s ease, opacity 0.12s ease;
       }
       .cn-item-card:hover {
         background: var(--cn-surface-hover);
+      }
+      .cn-item-card[data-unloaded="1"] {
+        opacity: 0.62;
+        border-style: dashed;
+      }
+      .cn-item-card[data-unloaded="1"]:hover {
+        opacity: 0.92;
       }
       .cn-item-meta {
         display: flex;
@@ -1235,11 +1386,35 @@
         gap: 6px;
       }
       .cn-item-conv {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
         font-weight: 500;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        max-width: 200px;
+        max-width: 224px;
+      }
+      .cn-item-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        flex-shrink: 0;
+        box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15);
+      }
+      .cn-item-meta-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+      .cn-unloaded-pill {
+        font-size: 10px;
+        padding: 1px 5px;
+        border-radius: 5px;
+        background: var(--cn-bg-solid);
+        border: 1px solid var(--cn-border);
+        color: var(--cn-text-muted);
       }
       .cn-item-quote {
         font-size: 12px;
@@ -1332,6 +1507,7 @@
   // Root UI layers
   let rootEl = null;
   let geomLayerEl = null;
+  let geomSideEl = null;
   let triggerPillEl = null;
   let triggerCountEl = null;
   let railEl = null;
@@ -1355,6 +1531,18 @@
       document.body.appendChild(geomLayerEl);
     } else {
       geomLayerEl.setAttribute('data-cn-dark', darkAttr);
+    }
+
+    if (!geomSideEl || !geomSideEl.isConnected) {
+      document.getElementById(GEOM_SIDE_ID)?.remove();
+      geomSideEl = h('div', {
+        id: GEOM_SIDE_ID,
+        'data-cn-dark': darkAttr,
+        'data-markdown-copy': 'exclude',
+      });
+      document.body.appendChild(geomSideEl);
+    } else {
+      geomSideEl.setAttribute('data-cn-dark', darkAttr);
     }
 
     if (rootEl && rootEl.isConnected) {
@@ -1449,41 +1637,115 @@
     }, 2200);
   }
 
-  // Conversation & Transcript container detection
-  function getTranscriptRoot() {
-    const turnEl = document.querySelector('[data-turn-transcript], [data-turn-key], [data-chatgpt-selection-conversation-id]');
-    if (turnEl) {
-      let cur = turnEl.parentElement;
-      let bestScroll = null;
-      while (cur && cur !== document.body && cur !== document.documentElement) {
-        const st = window.getComputedStyle(cur);
-        if (/(auto|scroll)/.test(st.overflowY) && cur.clientHeight > 160) {
-          bestScroll = cur;
+  // Conversation & Dual-Pane Transcript (Main Chat + Right Side Chat "在侧边聊天中提问") detection
+  function isLeftNavigationSidebar(el) {
+    if (!el || typeof el.closest !== 'function') return false;
+    if (el.closest('nav, .app-shell-left-panel, .sidebar-navigation, [aria-label="聊天历史记录"]')) {
+      return true;
+    }
+    const aside = el.closest('aside');
+    if (aside) {
+      if (aside.classList.contains('app-shell-left-panel') || aside.querySelector('nav')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isVisibleBox(el) {
+    return Boolean(el && el.clientWidth > 160 && el.clientHeight > 120);
+  }
+
+  function getTranscriptPanes() {
+    let mainRoot = null;
+    let sideRoot = null;
+
+    const candidates = document.querySelectorAll(
+      '.thread-scroll-container, [role="region"][aria-label="对话"], [role="region"][aria-label*="Conversation" i]'
+    );
+    for (const el of candidates) {
+      if (!isVisibleBox(el) || isLeftNavigationSidebar(el)) continue;
+      if (el.closest('aside')) {
+        if (!sideRoot) sideRoot = el;
+      } else if (!mainRoot) {
+        mainRoot = el;
+      }
+    }
+
+    if (!mainRoot || !sideRoot) {
+      const turnNodes = document.querySelectorAll(
+        '[data-turn-transcript], [data-turn-key], [data-chatgpt-selection-conversation-id]'
+      );
+      for (const turnEl of turnNodes) {
+        if (isLeftNavigationSidebar(turnEl)) continue;
+        const inSide = Boolean(turnEl.closest('aside'));
+        if (inSide && sideRoot) continue;
+        if (!inSide && mainRoot) continue;
+
+        let cur = turnEl.parentElement;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          if (isVisibleBox(cur)) {
+            const st = window.getComputedStyle(cur);
+            if (/(auto|scroll)/.test(st.overflowY)) {
+              if (inSide) sideRoot = cur;
+              else mainRoot = cur;
+              break;
+            }
+          }
+          cur = cur.parentElement;
+        }
+      }
+    }
+
+    if (!mainRoot) {
+      for (const m of document.querySelectorAll('main')) {
+        if (isVisibleBox(m)) {
+          mainRoot = m;
           break;
         }
-        if (cur.tagName === 'MAIN') bestScroll = bestScroll || cur;
-        cur = cur.parentElement;
       }
-      if (bestScroll) return bestScroll;
     }
-    const main = document.querySelector('main');
-    if (main) return main;
-    let best = document.body;
-    let bestArea = 0;
-    for (const div of document.querySelectorAll('div')) {
-      if (div.id === ROOT_ID || div.id === GEOM_ID || div.closest(`#${ROOT_ID}`)) continue;
-      const r = div.getBoundingClientRect();
-      if (r.width < 320 || r.height < 200 || r.left < 120) continue;
-      const st = window.getComputedStyle(div);
-      if (/(auto|scroll)/.test(st.overflowY)) {
-        const area = r.width * r.height;
-        if (area > bestArea) {
-          bestArea = area;
-          best = div;
+
+    if (!mainRoot) {
+      let best = document.body;
+      let bestArea = 0;
+      for (const div of document.querySelectorAll('div')) {
+        if (
+          div.id === ROOT_ID ||
+          div.id === GEOM_ID ||
+          div.id === GEOM_SIDE_ID ||
+          div.closest(`#${ROOT_ID}`) ||
+          isLeftNavigationSidebar(div) ||
+          div.closest('aside')
+        ) {
+          continue;
+        }
+        const r = div.getBoundingClientRect();
+        if (r.width < 320 || r.height < 200 || r.left < 120) continue;
+        const st = window.getComputedStyle(div);
+        if (/(auto|scroll)/.test(st.overflowY)) {
+          const area = r.width * r.height;
+          if (area > bestArea) {
+            bestArea = area;
+            best = div;
+          }
         }
       }
+      mainRoot = best;
     }
-    return best;
+
+    const allRoots = [];
+    if (mainRoot && mainRoot !== document.body && mainRoot !== document.documentElement) {
+      allRoots.push(mainRoot);
+    }
+    if (sideRoot && sideRoot !== mainRoot && !allRoots.includes(sideRoot)) {
+      allRoots.push(sideRoot);
+    }
+    return { mainRoot, sideRoot, allRoots };
+  }
+
+  function getTranscriptRoot() {
+    return getTranscriptPanes().mainRoot;
   }
 
   function detectConversationTitle() {
@@ -1572,7 +1834,14 @@
     if (!node) return true;
     const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
     if (!el) return true;
-    if (el.id === ROOT_ID || el.id === GEOM_ID || el.closest(`#${ROOT_ID}, #${GEOM_ID}`)) return true;
+    if (
+      el.id === ROOT_ID ||
+      el.id === GEOM_ID ||
+      el.id === GEOM_SIDE_ID ||
+      el.closest(`#${ROOT_ID}, #${GEOM_ID}, #${GEOM_SIDE_ID}`)
+    ) {
+      return true;
+    }
     const tag = el.tagName;
     if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA' || tag === 'INPUT') {
       return true;
@@ -1698,9 +1967,16 @@
     return score;
   }
 
+  let textMapCache = new WeakMap();
+
   function findQuoteRangeInContainer(container, item) {
     if (!container || !item || !item.quote) return null;
-    const { fullText, segments } = buildTextMap(container);
+    let cached = textMapCache.get(container);
+    if (!cached) {
+      cached = buildTextMap(container);
+      textMapCache.set(container, cached);
+    }
+    const { fullText, segments } = cached;
     if (!fullText) return null;
 
     const candidates = [];
@@ -1742,21 +2018,125 @@
     return offsetsToRange(segments, best.idx, best.idx + best.len);
   }
 
-  function resolveItemRange(item, transcriptRoot) {
+  function detectSideChatTitle(sideRoot) {
+    const aside = sideRoot?.closest?.('aside');
+    if (aside) {
+      const hdr = aside.querySelector('header, [role="heading"], h1, h2, h3');
+      if (hdr) {
+        const txt = (hdr.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt && txt.length <= 60 && !/^(关闭|Close|侧边聊天|Side\s*chat)$/i.test(txt)) {
+          return txt;
+        }
+      }
+    }
+    if (sideRoot) {
+      const firstTurn = sideRoot.querySelector('[data-turn-key], [data-turn-transcript]');
+      if (firstTurn) {
+        const raw = (firstTurn.textContent || '')
+          .replace(/^(你说|You\s*said)\s*[:：]?\s*/i, '')
+          .split(/\n|ChatGPT\s*说/)[0]
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (raw) {
+          return raw.length > 28 ? `${raw.slice(0, 28)}…` : raw;
+        }
+      }
+    }
+    return '';
+  }
+
+  function formatCodexItemSource(item, includeTitle = true) {
+    if (item && item.paneKind === 'side') {
+      if (includeTitle && item.sideTitle) return `🗨️ 侧边 · ${item.sideTitle}`;
+      return '🗨️ 侧边聊天';
+    }
+    return '💬 主对话';
+  }
+
+  function getCodexDialogGroupInfo(item) {
+    if (item && item.paneKind === 'side') {
+      const title = String(item.sideTitle || '').replace(/\s+/g, ' ').trim();
+      if (title) {
+        return {
+          key: `side:${title}`,
+          kind: 'side',
+          icon: '🗨️',
+          headerTitle: `侧边聊天：${title}`,
+          mdHeading: `🗨️ 侧边聊天：${title}`,
+        };
+      }
+      return {
+        key: 'side:default',
+        kind: 'side',
+        icon: '🗨️',
+        headerTitle: '侧边聊天',
+        mdHeading: '🗨️ 侧边聊天',
+      };
+    }
+    return {
+      key: 'main',
+      kind: 'main',
+      icon: '💬',
+      headerTitle: '主对话',
+      mdHeading: '💬 主对话',
+    };
+  }
+
+  function formatCompactTimestamp(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    const hm = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    if (sameDay) return hm;
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${m}/${day} ${hm}`;
+  }
+
+  function resolveItemRange(item, panes) {
+    const mainRoot = panes?.mainRoot || null;
+    const sideRoot = panes?.sideRoot || null;
+
     if (item.messageId) {
       const msgEl = document.querySelector(`[data-chatgpt-selection-message-id="${CSS.escape(item.messageId)}"]`);
-      const r = findQuoteRangeInContainer(msgEl, item);
-      if (r) return r;
+      if (msgEl && isVisibleBox(msgEl.closest('.thread-scroll-container') || msgEl.parentElement)) {
+        const r = findQuoteRangeInContainer(msgEl, item);
+        if (r) return { range: r, paneKind: msgEl.closest('aside') ? 'side' : 'main' };
+      }
     }
     if (item.turnKey) {
       const turnEl = document.querySelector(`[data-turn-key="${CSS.escape(item.turnKey)}"]`);
-      const r = findQuoteRangeInContainer(turnEl, item);
-      if (r) return r;
+      if (turnEl && isVisibleBox(turnEl.closest('.thread-scroll-container') || turnEl.parentElement)) {
+        const r = findQuoteRangeInContainer(turnEl, item);
+        if (r) return { range: r, paneKind: turnEl.closest('aside') ? 'side' : 'main' };
+      }
     }
-    return findQuoteRangeInContainer(transcriptRoot, item);
+
+    // Note: Codex renames temporary 'history-content:tail:0:local:...' turnKeys to 'history-content:turn:...'
+    // when revisiting a conversation, so always allow O(1)-cached textMap lookup on the active pane!
+    if (item.paneKind === 'side') {
+      if (!sideRoot) return null;
+      const rSide = findQuoteRangeInContainer(sideRoot, item);
+      if (rSide) return { range: rSide, paneKind: 'side' };
+      return null;
+    }
+
+    if (mainRoot) {
+      const rMain = findQuoteRangeInContainer(mainRoot, item);
+      if (rMain) return { range: rMain, paneKind: 'main' };
+    }
+    if (sideRoot) {
+      const rSide = findQuoteRangeInContainer(sideRoot, item);
+      if (rSide) return { range: rSide, paneKind: 'side' };
+    }
+    return null;
   }
 
-  // Paint highlights across CSS.highlights (full / text) + Clipped Geometry Layer (half / underline)
+  // Paint highlights across CSS.highlights (full / text) + Clipped Geometry Layers (half / underline)
   function clearCssHighlights() {
     if (!window.CSS || !CSS.highlights) return;
     for (const name of registeredCssHighlightNames) {
@@ -1769,10 +2149,12 @@
   function reanchorAll() {
     ensureRoot();
     injectStyles();
+    syncObservedContainers();
+    textMapCache = new WeakMap();
     resolvedAnchors.clear();
 
     const ctx = getConversationContext();
-    const transcriptRoot = getTranscriptRoot();
+    const panes = getTranscriptPanes();
     const currentItems = items.filter((it) => itemMatchesCurrentConversation(it, ctx));
 
     if (triggerCountEl) {
@@ -1783,10 +2165,10 @@
     const buckets = new Map();
 
     for (const item of currentItems) {
-      const range = resolveItemRange(item, transcriptRoot);
-      if (!range) continue;
+      const resolved = resolveItemRange(item, panes);
+      if (!resolved) continue;
 
-      resolvedAnchors.set(item.id, { item, range });
+      resolvedAnchors.set(item.id, { item, range: resolved.range, paneKind: resolved.paneKind });
       const styleId = getItemStyle(item);
       const hex = getItemHex(item);
       const key = hexKey(hex);
@@ -1800,7 +2182,7 @@
               ? `cn-full-noted-${key}`
               : `cn-full-${key}`;
         if (!buckets.has(hlName)) buckets.set(hlName, []);
-        buckets.get(hlName).push(range);
+        buckets.get(hlName).push(resolved.range);
       }
     }
 
@@ -1817,8 +2199,14 @@
       }
     }
 
-    renderTimelineRail(transcriptRoot, currentItems);
+    renderTimelineRail(panes.mainRoot, currentItems);
     scheduleOverlayUpdate();
+
+    const nextSig = Array.from(resolvedAnchors.keys()).join(',');
+    if (nextSig !== lastResolvedSig) {
+      lastResolvedSig = nextSig;
+      renderDrawerIfOpen();
+    }
   }
 
   function scheduleReanchor(delay = 80) {
@@ -1864,75 +2252,107 @@
     });
   }
 
-  function renderGeometryHighlightsAndMargins() {
-    const dark = isDarkMode();
-    const transcriptRoot = getTranscriptRoot();
+  function paintCodexGeomLayer(layerEl, paneRoot, targetPaneKind, dark) {
+    if (!layerEl) return;
+    layerEl.textContent = '';
+    layerEl.setAttribute('data-cn-dark', dark ? '1' : '0');
 
-    // 1. Clipped Geometry Layer (`half` waist-down highlight & `underline` highlight)
-    if (geomLayerEl && transcriptRoot) {
-      geomLayerEl.textContent = '';
-      geomLayerEl.setAttribute('data-cn-dark', dark ? '1' : '0');
+    if (!paneRoot) {
+      layerEl.style.width = '0px';
+      layerEl.style.height = '0px';
+      return;
+    }
 
-      const clipRect =
-        transcriptRoot === document.body
-          ? { left: 0, top: 44, width: window.innerWidth, height: window.innerHeight - 44, bottom: window.innerHeight }
-          : transcriptRoot.getBoundingClientRect();
+    const rawRect =
+      paneRoot === document.body
+        ? { left: 0, top: 44, width: window.innerWidth, height: window.innerHeight - 44, bottom: window.innerHeight }
+        : paneRoot.getBoundingClientRect();
 
-      geomLayerEl.style.left = `${Math.round(clipRect.left)}px`;
-      geomLayerEl.style.top = `${Math.round(clipRect.top)}px`;
-      geomLayerEl.style.width = `${Math.round(clipRect.width)}px`;
-      geomLayerEl.style.height = `${Math.round(clipRect.height)}px`;
+    let clipBottom = rawRect.bottom;
+    const hostScope = paneRoot.closest?.('aside') || paneRoot.parentElement;
+    const composer = hostScope?.querySelector?.('[class*="ComposerLayoutRoot"], [class*="StandardComposer"]');
+    if (composer) {
+      const compRect = composer.getBoundingClientRect();
+      if (compRect.height > 20 && compRect.top > rawRect.top + 80 && compRect.top < clipBottom) {
+        clipBottom = Math.min(clipBottom, compRect.top - 4);
+      }
+    }
 
-      for (const { item, range } of resolvedAnchors.values()) {
-        const styleId = getItemStyle(item);
-        if (styleId !== 'half' && styleId !== 'underline') continue;
+    const clipHeight = Math.max(0, clipBottom - rawRect.top);
+    const clipRect = {
+      left: rawRect.left,
+      top: rawRect.top,
+      width: rawRect.width,
+      height: clipHeight,
+      bottom: rawRect.top + clipHeight,
+    };
 
-        const hex = getItemHex(item);
-        const lineRects = getMergedLineRects(range);
+    layerEl.style.left = `${Math.round(clipRect.left)}px`;
+    layerEl.style.top = `${Math.round(clipRect.top)}px`;
+    layerEl.style.width = `${Math.round(clipRect.width)}px`;
+    layerEl.style.height = `${Math.round(clipRect.height)}px`;
 
-        for (const r of lineRects) {
-          if (r.bottom < clipRect.top || r.top > clipRect.bottom) continue;
+    if (clipHeight <= 0) return;
 
-          if (styleId === 'half') {
-            // 64% coverage (between 3/5 = 60% and 2/3 = 66.7%)
-            const hPx = Math.max(9, Math.round(r.height * 0.64));
-            const topPx = Math.round(r.top - clipRect.top + r.height - hPx);
-            geomLayerEl.appendChild(
-              h('div', {
-                className: 'cn-geom-half',
-                style: {
-                  left: `${Math.round(r.left - clipRect.left)}px`,
-                  top: `${topPx}px`,
-                  width: `${Math.round(r.width)}px`,
-                  height: `${hPx}px`,
-                  backgroundColor: dark ? rgbaStr(hex, 0.38) : rgbaStr(hex, 0.88),
-                },
-              })
-            );
-          } else if (styleId === 'underline') {
-            geomLayerEl.appendChild(
-              h('div', {
-                className: 'cn-geom-underline',
-                style: {
-                  left: `${Math.round(r.left - clipRect.left)}px`,
-                  top: `${Math.round(r.bottom - clipRect.top - 2)}px`,
-                  width: `${Math.round(r.width)}px`,
-                  height: '2.5px',
-                  backgroundColor: dark ? rgbaStr(hex, 0.9) : hex,
-                },
-              })
-            );
-          }
+    for (const { item, range, paneKind } of resolvedAnchors.values()) {
+      if ((paneKind || 'main') !== targetPaneKind) continue;
+      const styleId = getItemStyle(item);
+      if (styleId !== 'half' && styleId !== 'underline') continue;
+
+      const hex = getItemHex(item);
+      const lineRects = getMergedLineRects(range);
+
+      for (const r of lineRects) {
+        if (r.bottom < clipRect.top || r.top > clipRect.bottom) continue;
+
+        if (styleId === 'half') {
+          // 64% coverage (between 3/5 = 60% and 2/3 = 66.7%)
+          const hPx = Math.max(9, Math.round(r.height * 0.64));
+          const topPx = Math.round(r.top - clipRect.top + r.height - hPx);
+          layerEl.appendChild(
+            h('div', {
+              className: 'cn-geom-half',
+              style: {
+                left: `${Math.round(r.left - clipRect.left)}px`,
+                top: `${topPx}px`,
+                width: `${Math.round(r.width)}px`,
+                height: `${hPx}px`,
+                backgroundColor: dark ? rgbaStr(hex, 0.38) : rgbaStr(hex, 0.88),
+              },
+            })
+          );
+        } else if (styleId === 'underline') {
+          layerEl.appendChild(
+            h('div', {
+              className: 'cn-geom-underline',
+              style: {
+                left: `${Math.round(r.left - clipRect.left)}px`,
+                top: `${Math.round(r.bottom - clipRect.top - 2)}px`,
+                width: `${Math.round(r.width)}px`,
+                height: '2.5px',
+                backgroundColor: dark ? rgbaStr(hex, 0.9) : hex,
+              },
+            })
+          );
         }
       }
     }
+  }
+
+  function renderGeometryHighlightsAndMargins() {
+    const dark = isDarkMode();
+    const panes = getTranscriptPanes();
+
+    // 1. Clipped Geometry Layers (`half` waist-down highlight & `underline` highlight in Main Chat + Side Chat)
+    paintCodexGeomLayer(geomLayerEl, panes.mainRoot, 'main', dark);
+    paintCodexGeomLayer(geomSideEl, panes.sideRoot, 'side', dark);
 
     // 2. Floating Margin Note Badges
     if (marginLayerEl) {
       marginLayerEl.textContent = '';
       if (prefs.showMarginBadges) {
         const usedYs = [];
-        for (const { item, range } of resolvedAnchors.values()) {
+        for (const { item, range, paneKind } of resolvedAnchors.values()) {
           if (!item.note || !item.note.trim()) continue;
           const rects = range.getClientRects();
           if (!rects || !rects.length) continue;
@@ -1946,7 +2366,10 @@
           usedYs.push(top);
 
           const hex = getItemHex(item);
-          const rightEdge = drawerOpen ? 382 : 22;
+          const hostPane = paneKind === 'side' && panes.sideRoot ? panes.sideRoot : panes.mainRoot;
+          const hostRect = hostPane?.getBoundingClientRect?.();
+          let rightEdge = hostRect ? Math.max(18, Math.round(window.innerWidth - hostRect.right + 14)) : 22;
+          if (drawerOpen && rightEdge < 382) rightEdge = 382;
           const chip = h(
             'div',
             {
@@ -1986,7 +2409,10 @@
       const rect = entry.range.getBoundingClientRect();
       if (!rect || (rect.width === 0 && rect.height === 0)) continue;
 
-      const absY = rect.top - rootRect.top + scrollTop;
+      const absY =
+        entry.paneKind === 'side'
+          ? (rect.top / Math.max(window.innerHeight, 1)) * scrollHeight
+          : rect.top - rootRect.top + scrollTop;
       const pct = Math.max(2, Math.min(98, (absY / scrollHeight) * 100));
       const hex = getItemHex(item);
       const hasNote = Boolean(item.note && item.note.trim());
@@ -2058,16 +2484,21 @@
         : range.commonAncestorContainer.parentElement;
     if (!commonEl) return null;
 
-    if (commonEl.closest(`#${ROOT_ID}, #${GEOM_ID}, textarea, input, [contenteditable="true"], nav, aside`)) {
+    if (
+      commonEl.closest(`#${ROOT_ID}, #${GEOM_ID}, #${GEOM_SIDE_ID}, textarea, input, select, [contenteditable="true"]`) ||
+      isLeftNavigationSidebar(commonEl)
+    ) {
       return null;
     }
 
     const rect = range.getBoundingClientRect();
     if (!rect || (rect.width === 0 && rect.height === 0)) return null;
 
+    const inSideChat = Boolean(commonEl.closest('aside'));
+    const panes = getTranscriptPanes();
     const turnEl = commonEl.closest('[data-turn-key]');
     const msgEl = commonEl.closest('[data-chatgpt-selection-message-id]');
-    const scopeEl = msgEl || turnEl || getTranscriptRoot();
+    const scopeEl = msgEl || turnEl || (inSideChat && panes.sideRoot ? panes.sideRoot : panes.mainRoot);
 
     let prefix = '';
     let suffix = '';
@@ -2090,6 +2521,8 @@
       quote: exactQuote,
       prefix,
       suffix,
+      paneKind: inSideChat ? 'side' : 'main',
+      sideTitle: inSideChat ? detectSideChatTitle(panes.sideRoot) : '',
       turnKey: turnEl ? turnEl.getAttribute('data-turn-key') || '' : '',
       messageId: msgEl ? msgEl.getAttribute('data-chatgpt-selection-message-id') || '' : '',
       rect,
@@ -2307,6 +2740,7 @@
       (it) =>
         itemMatchesCurrentConversation(it, ctx) &&
         it.quote === snap.quote &&
+        (it.paneKind || 'main') === (snap.paneKind || 'main') &&
         (it.turnKey || '') === (snap.turnKey || '') &&
         (it.prefix || '') === (snap.prefix || '')
     );
@@ -2315,6 +2749,8 @@
       existing.color = palEntry.id;
       existing.colorHex = palEntry.hex;
       existing.style = chosenStyle;
+      existing.paneKind = snap.paneKind || existing.paneKind || 'main';
+      if (snap.sideTitle) existing.sideTitle = snap.sideTitle;
       if (noteText && noteText.trim()) {
         existing.note = noteText.trim();
       }
@@ -2331,6 +2767,8 @@
       domConvId: ctx.domConvId,
       routeKey: ctx.routeKey,
       convTitle: ctx.convTitle,
+      paneKind: snap.paneKind || 'main',
+      sideTitle: snap.sideTitle || '',
       turnKey: snap.turnKey || '',
       messageId: snap.messageId || '',
       color: palEntry.id,
@@ -2902,7 +3340,15 @@
       entry = resolvedAnchors.get(item.id);
     }
     if (!entry) {
-      showToast('该条记录属于其他对话或尚未滚动加载到当前视图');
+      if (item.paneKind === 'side') {
+        showToast(
+          item.sideTitle
+            ? `该标注位于侧边聊天「${item.sideTitle}」，请先打开对应侧边面板`
+            : '该标注位于「侧边聊天」面板，当前未打开该侧边聊天'
+        );
+      } else {
+        showToast('该标注位于较早对话位置，请上滑加载历史消息');
+      }
       return;
     }
 
@@ -2934,17 +3380,34 @@
     }
     for (const [conv, arr] of grouped.entries()) {
       lines.push(`## ${conv}`, '');
+      const subGroups = new Map();
       for (const it of arr) {
-        const hex = getItemHex(it);
-        const ts = it.createdAt ? new Date(it.createdAt).toLocaleString('zh-CN') : '';
-        lines.push(`- **[${hex}]** ${ts}`);
-        for (const qLine of (it.quote || '').split('\n')) {
-          lines.push(`  > ${qLine}`);
+        const g = getCodexDialogGroupInfo(it);
+        if (!subGroups.has(g.key)) subGroups.set(g.key, { ...g, items: [] });
+        subGroups.get(g.key).items.push(it);
+      }
+      const orderedSubs = Array.from(subGroups.values()).sort((a, b) => {
+        if (a.kind === 'main' && b.kind !== 'main') return -1;
+        if (b.kind === 'main' && a.kind !== 'main') return 1;
+        const aMax = Math.max(...a.items.map((x) => x.createdAt || 0));
+        const bMax = Math.max(...b.items.map((x) => x.createdAt || 0));
+        return bMax - aMax;
+      });
+      for (const sub of orderedSubs) {
+        lines.push(`### ${sub.mdHeading} (${sub.items.length})`, '');
+        for (const it of sub.items) {
+          const hex = getItemHex(it);
+          const styleObj = HIGHLIGHT_STYLES.find((s) => s.id === getItemStyle(it)) || HIGHLIGHT_STYLES[0];
+          const ts = it.createdAt ? new Date(it.createdAt).toLocaleString('zh-CN') : '';
+          lines.push(`- **[${hex} · ${styleObj.name}]** ${ts}`);
+          for (const qLine of (it.quote || '').split('\n')) {
+            lines.push(`  > ${qLine}`);
+          }
+          if (it.note && it.note.trim()) {
+            lines.push(`  - 💡 **笔记**：${it.note.trim()}`);
+          }
+          lines.push('');
         }
-        if (it.note && it.note.trim()) {
-          lines.push(`  - 💡 **笔记**：${it.note.trim()}`);
-        }
-        lines.push('');
       }
     }
     return lines.join('\n');
@@ -2981,18 +3444,69 @@
 
   function getFilteredDrawerItems(ctx) {
     const currentList = items.filter((it) => itemMatchesCurrentConversation(it, ctx));
+    const sortMode = prefs.drawerSort === 'document' ? 'document' : 'newest';
+
+    let docOrderY = null;
+    if (activeTab === 'current' && sortMode === 'document') {
+      docOrderY = new Map();
+      const panes = getTranscriptPanes();
+      for (const it of currentList) {
+        const entry = resolvedAnchors.get(it.id);
+        if (!entry) continue;
+        const rect = entry.range.getBoundingClientRect();
+        const host = entry.paneKind === 'side' && panes.sideRoot ? panes.sideRoot : panes.mainRoot;
+        const hostTop = host?.getBoundingClientRect?.().top || 0;
+        const scrollTop = host?.scrollTop || 0;
+        docOrderY.set(it.id, {
+          paneRank: entry.paneKind === 'side' ? 1 : 0,
+          y: rect.top - hostTop + scrollTop,
+        });
+      }
+    }
+
     const sortedCurrent = [...currentList].sort((a, b) => {
-      const ra = resolvedAnchors.get(a.id)?.range.getBoundingClientRect();
-      const rb = resolvedAnchors.get(b.id)?.range.getBoundingClientRect();
-      if (ra && rb && Math.abs(ra.top - rb.top) > 2) return ra.top - rb.top;
-      return (a.createdAt || 0) - (b.createdAt || 0);
+      const aLoaded = resolvedAnchors.has(a.id);
+      const bLoaded = resolvedAnchors.has(b.id);
+      if (aLoaded !== bLoaded) return aLoaded ? -1 : 1;
+
+      if (sortMode === 'document' && aLoaded && bLoaded && docOrderY) {
+        const da = docOrderY.get(a.id);
+        const db = docOrderY.get(b.id);
+        if (da && db) {
+          if (da.paneRank !== db.paneRank) return da.paneRank - db.paneRank;
+          if (Math.abs(da.y - db.y) > 2) return da.y - db.y;
+        }
+        return (a.createdAt || 0) - (b.createdAt || 0);
+      }
+
+      return (b.createdAt || 0) - (a.createdAt || 0);
     });
+
+    const counts = {
+      all: currentList.length,
+      visible: 0,
+      main: 0,
+      side: 0,
+    };
+    for (const it of currentList) {
+      if (resolvedAnchors.has(it.id)) counts.visible++;
+      if (it.paneKind === 'side') counts.side++;
+      else counts.main++;
+    }
+
     const baseList =
       activeTab === 'current'
         ? sortedCurrent
-        : [...items].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        : [...items].sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
 
     const filtered = baseList.filter((it) => {
+      if (activeTab === 'current' && scopeFilter !== 'all') {
+        if (scopeFilter === 'visible') {
+          if (!resolvedAnchors.has(it.id)) return false;
+        } else if ((it.paneKind || 'main') !== scopeFilter) {
+          return false;
+        }
+      }
       if (filterColor === 'noted' && !(it.note && it.note.trim())) return false;
       if (filterColor !== 'all' && filterColor !== 'noted') {
         const targetPal = prefs.palette.find((p) => p.id === filterColor);
@@ -3002,13 +3516,13 @@
       }
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
-        const hay = `${it.quote || ''}\n${it.note || ''}\n${it.convTitle || ''}`.toLowerCase();
+        const hay = `${it.quote || ''}\n${it.note || ''}\n${it.convTitle || ''}\n${it.sideTitle || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
 
-    return { sortedCurrent, filtered };
+    return { sortedCurrent, filtered, counts };
   }
 
   function renderDrawer() {
@@ -3016,7 +3530,7 @@
     if (drawerEl) drawerEl.remove();
 
     const ctx = getConversationContext();
-    const { sortedCurrent, filtered } = getFilteredDrawerItems(ctx);
+    const { sortedCurrent, filtered, counts } = getFilteredDrawerItems(ctx);
 
     const searchInput = h('input', {
       className: 'cn-search-input',
@@ -3031,6 +3545,83 @@
       },
     });
 
+    const isDocSort = prefs.drawerSort === 'document';
+    const sortBtn =
+      activeTab === 'current'
+        ? h(
+            'button',
+            {
+              className: 'cn-sort-btn',
+              title: isDocSort
+                ? '当前：按原文位置从上到下（点击切换为最新标注在最前）'
+                : '当前：最新标注在最前（点击切换为按原文位置从上到下）',
+              onClick: () => {
+                prefs.drawerSort = isDocSort ? 'newest' : 'document';
+                savePrefs();
+                renderDrawer();
+              },
+            },
+            [isDocSort ? '原文↑' : '最新↓']
+          )
+        : null;
+
+    const searchRow = h('div', { className: 'cn-search-row' }, [searchInput, sortBtn]);
+
+    const scopeBar =
+      activeTab === 'current'
+        ? h('div', { className: 'cn-scope-pills' }, [
+            h(
+              'button',
+              {
+                className: 'cn-scope-chip',
+                'data-active': scopeFilter === 'all' ? '1' : '0',
+                onClick: () => {
+                  scopeFilter = 'all';
+                  renderDrawer();
+                },
+              },
+              [`全部 (${counts.all})`]
+            ),
+            h(
+              'button',
+              {
+                className: 'cn-scope-chip',
+                'data-active': scopeFilter === 'visible' ? '1' : '0',
+                title: '仅显示当前屏幕打开的主对话与侧边聊天中已定位的标注',
+                onClick: () => {
+                  scopeFilter = 'visible';
+                  renderDrawer();
+                },
+              },
+              [`当前面板 (${counts.visible})`]
+            ),
+            h(
+              'button',
+              {
+                className: 'cn-scope-chip',
+                'data-active': scopeFilter === 'main' ? '1' : '0',
+                onClick: () => {
+                  scopeFilter = 'main';
+                  renderDrawer();
+                },
+              },
+              [`主对话${counts.main ? ` (${counts.main})` : ''}`]
+            ),
+            h(
+              'button',
+              {
+                className: 'cn-scope-chip',
+                'data-active': scopeFilter === 'side' ? '1' : '0',
+                onClick: () => {
+                  scopeFilter = 'side';
+                  renderDrawer();
+                },
+              },
+              [`侧边${counts.side ? ` (${counts.side})` : ''}`]
+            ),
+          ])
+        : null;
+
     const filterBar = h('div', { className: 'cn-filter-pills' }, [
       h(
         'button',
@@ -3042,7 +3633,7 @@
             renderDrawer();
           },
         },
-        ['全部']
+        ['不限色']
       ),
       h(
         'button',
@@ -3161,7 +3752,7 @@
             [`全部对话库 (${items.length})`]
           ),
         ]),
-        h('div', { className: 'cn-filters' }, [searchInput, filterBar]),
+        h('div', { className: 'cn-filters' }, [searchRow, scopeBar, filterBar]),
         listContainer,
         h('div', { className: 'cn-drawer-footer' }, [
           h('span', { textContent: '点击高亮文字可换色/改样式' }),
@@ -3171,6 +3762,99 @@
     );
 
     rootEl.appendChild(drawerEl);
+  }
+
+  function buildSingleCodexCard(item, { showSourceInline = false, groupAllUnloaded = false } = {}) {
+    const hex = getItemHex(item);
+    const styleObj = HIGHLIGHT_STYLES.find((s) => s.id === getItemStyle(item)) || HIGHLIGHT_STYLES[0];
+    const isLoaded = resolvedAnchors.has(item.id);
+    const isUnloadedInCurrent = activeTab === 'current' && !isLoaded;
+    const unloadedReason = item.paneKind === 'side' ? '侧边未打开' : '较早未加载';
+    const timeStr = formatCompactTimestamp(item.createdAt);
+
+    const metaLeftText =
+      activeTab === 'all'
+        ? `📁 ${item.convTitle || '对话'} · ${formatCodexItemSource(item, true)}`
+        : showSourceInline
+          ? `${styleObj.name} · ${formatCodexItemSource(item, true)}`
+          : styleObj.name;
+
+    const card = h(
+      'div',
+      {
+        className: 'cn-item-card',
+        'data-unloaded': isUnloadedInCurrent ? '1' : '0',
+        onClick: () => jumpToItem(item),
+      },
+      [
+        h('div', { className: 'cn-item-meta' }, [
+          h(
+            'span',
+            {
+              className: 'cn-item-conv',
+              title: `${hex} · ${metaLeftText}`,
+            },
+            [
+              h('span', { className: 'cn-item-dot', style: { backgroundColor: hex } }),
+              h('span', { textContent: metaLeftText }),
+            ]
+          ),
+          h('span', { className: 'cn-item-meta-right' }, [
+            isUnloadedInCurrent && !groupAllUnloaded
+              ? h('span', { className: 'cn-unloaded-pill', textContent: unloadedReason })
+              : null,
+            h('span', { textContent: timeStr }),
+          ]),
+        ]),
+        h('div', {
+          className: 'cn-item-quote',
+          style: { borderLeftColor: hex },
+          textContent: item.quote,
+        }),
+        item.note && item.note.trim()
+          ? h('div', { className: 'cn-item-note', textContent: `💡 ${item.note.trim()}` })
+          : null,
+        h('div', { className: 'cn-item-footer' }, [
+          h(
+            'button',
+            {
+              className: 'cn-icon-btn',
+              title: '编辑颜色、样式或想法',
+              onClick: (e) => {
+                e.stopPropagation();
+                openHighlightCard({ item, anchorRect: card.getBoundingClientRect(), focusNote: true });
+              },
+            },
+            [item.note ? '✏️ 编辑' : '✍️ 想法']
+          ),
+          h(
+            'button',
+            {
+              className: 'cn-icon-btn',
+              title: '复制原文与笔记',
+              onClick: (e) => {
+                e.stopPropagation();
+                copyItemMarkdown(item);
+              },
+            },
+            ['📋 复制']
+          ),
+          h(
+            'button',
+            {
+              className: 'cn-icon-btn',
+              title: '删除此条记录',
+              onClick: (e) => {
+                e.stopPropagation();
+                deleteItem(item.id);
+              },
+            },
+            ['🗑️']
+          ),
+        ]),
+      ]
+    );
+    return card;
   }
 
   function populateListCards(container, list) {
@@ -3187,77 +3871,122 @@
       return;
     }
 
-    for (const item of list) {
-      const hex = getItemHex(item);
-      const styleObj = HIGHLIGHT_STYLES.find((s) => s.id === getItemStyle(item)) || HIGHLIGHT_STYLES[0];
-      const timeStr = item.createdAt
-        ? new Date(item.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-        : '';
+    if (activeTab !== 'current') {
+      for (const item of list) {
+        container.appendChild(buildSingleCodexCard(item, { showSourceInline: true }));
+      }
+      return;
+    }
 
-      const card = h(
+    const groupMap = new Map();
+    for (const item of list) {
+      const info = getCodexDialogGroupInfo(item);
+      if (!groupMap.has(info.key)) {
+        groupMap.set(info.key, {
+          ...info,
+          items: [],
+          loadedCount: 0,
+          latestAt: 0,
+        });
+      }
+      const g = groupMap.get(info.key);
+      g.items.push(item);
+      if (resolvedAnchors.has(item.id)) g.loadedCount++;
+      const ts = item.createdAt || 0;
+      if (ts > g.latestAt) g.latestAt = ts;
+    }
+
+    const sortMode = prefs.drawerSort === 'document' ? 'document' : 'newest';
+    const orderedGroups = Array.from(groupMap.values()).sort((a, b) => {
+      const aHasLoaded = a.loadedCount > 0;
+      const bHasLoaded = b.loadedCount > 0;
+      if (aHasLoaded !== bHasLoaded) return aHasLoaded ? -1 : 1;
+      if (sortMode === 'document' && aHasLoaded && bHasLoaded) {
+        if (a.kind === 'main' && b.kind !== 'main') return -1;
+        if (b.kind === 'main' && a.kind !== 'main') return 1;
+      }
+      return b.latestAt - a.latestAt;
+    });
+
+    const unloadedItemsTotal = orderedGroups
+      .filter((g) => g.loadedCount === 0)
+      .reduce((acc, g) => acc + g.items.length, 0);
+    let insertedUnloadedDivider = false;
+
+    for (const group of orderedGroups) {
+      const groupAllUnloaded = group.loadedCount === 0;
+      if (groupAllUnloaded && !insertedUnloadedDivider) {
+        insertedUnloadedDivider = true;
+        container.appendChild(
+          h('div', {
+            className: 'cn-list-divider',
+            textContent: `其他面板 / 暂未加载 (${unloadedItemsTotal})`,
+          })
+        );
+      }
+
+      const isCollapsed = collapsedDialogGroups.has(group.key);
+      const statusLabel = groupAllUnloaded ? (group.kind === 'side' ? '未打开' : '未加载') : '';
+
+      const groupBody = h(
         'div',
         {
-          className: 'cn-item-card',
-          onClick: () => jumpToItem(item),
+          className: 'cn-dialog-group-body',
+          style: { display: isCollapsed ? 'none' : 'flex' },
         },
-        [
-          h('div', { className: 'cn-item-meta' }, [
-            h('span', {
-              className: 'cn-item-conv',
-              textContent:
-                activeTab === 'all' ? `📁 ${item.convTitle || '对话'}` : `${hex} · ${styleObj.name}`,
-            }),
-            h('span', { textContent: timeStr }),
-          ]),
-          h('div', {
-            className: 'cn-item-quote',
-            style: { borderLeftColor: hex },
-            textContent: item.quote,
-          }),
-          item.note && item.note.trim()
-            ? h('div', { className: 'cn-item-note', textContent: `💡 ${item.note.trim()}` })
-            : null,
-          h('div', { className: 'cn-item-footer' }, [
-            h(
-              'button',
-              {
-                className: 'cn-icon-btn',
-                title: '编辑颜色、样式或想法',
-                onClick: (e) => {
-                  e.stopPropagation();
-                  openHighlightCard({ item, anchorRect: card.getBoundingClientRect(), focusNote: true });
-                },
-              },
-              [item.note ? '✏️ 编辑' : '✍️ 想法']
-            ),
-            h(
-              'button',
-              {
-                className: 'cn-icon-btn',
-                title: '复制原文与笔记',
-                onClick: (e) => {
-                  e.stopPropagation();
-                  copyItemMarkdown(item);
-                },
-              },
-              ['📋 复制']
-            ),
-            h(
-              'button',
-              {
-                className: 'cn-icon-btn',
-                title: '删除此条记录',
-                onClick: (e) => {
-                  e.stopPropagation();
-                  deleteItem(item.id);
-                },
-              },
-              ['🗑️']
-            ),
-          ]),
-        ]
+        isCollapsed
+          ? []
+          : group.items.map((it) => buildSingleCodexCard(it, { showSourceInline: false, groupAllUnloaded }))
       );
-      container.appendChild(card);
+
+      const groupHead = h(
+        'button',
+        {
+          className: 'cn-dialog-group-head',
+          title: '点击展开/折叠该对话框的高亮内容',
+          onClick: () => {
+            if (collapsedDialogGroups.has(group.key)) {
+              collapsedDialogGroups.delete(group.key);
+            } else {
+              collapsedDialogGroups.add(group.key);
+            }
+            const nextCollapsed = collapsedDialogGroups.has(group.key);
+            caretEl.textContent = nextCollapsed ? '▸' : '▾';
+            groupBody.style.display = nextCollapsed ? 'none' : 'flex';
+            if (!nextCollapsed && groupBody.childElementCount === 0) {
+              for (const it of group.items) {
+                groupBody.appendChild(buildSingleCodexCard(it, { showSourceInline: false, groupAllUnloaded }));
+              }
+            }
+          },
+        },
+        []
+      );
+
+      const caretEl = h('span', { className: 'cn-dialog-caret', textContent: isCollapsed ? '▸' : '▾' });
+      groupHead.appendChild(
+        h('span', { className: 'cn-dialog-group-title-wrap' }, [
+          caretEl,
+          h('span', { textContent: `${group.icon} ${group.headerTitle}` }),
+        ])
+      );
+      groupHead.appendChild(
+        h('span', { className: 'cn-dialog-group-badges' }, [
+          statusLabel ? h('span', { className: 'cn-unloaded-pill', textContent: statusLabel }) : null,
+          h('span', { className: 'cn-dialog-count', textContent: `${group.items.length}` }),
+        ])
+      );
+
+      container.appendChild(
+        h(
+          'div',
+          {
+            className: 'cn-dialog-group',
+            'data-unloaded': groupAllUnloaded ? '1' : '0',
+          },
+          [groupHead, groupBody]
+        )
+      );
     }
   }
 
@@ -3361,23 +4090,64 @@
     { passive: true, signal }
   );
 
-  const OWN_IDS = new Set([ROOT_ID, GEOM_ID, STYLE_ID, DYN_STYLE_ID]);
+  const OWN_IDS = new Set([ROOT_ID, GEOM_ID, GEOM_SIDE_ID, STYLE_ID, DYN_STYLE_ID]);
 
   function isOwnNode(node) {
     if (!node) return false;
     const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
     if (!el) return false;
     if (el.id && OWN_IDS.has(el.id)) return true;
-    return Boolean(el.closest?.(`#${ROOT_ID}, #${GEOM_ID}, #${STYLE_ID}, #${DYN_STYLE_ID}`));
+    return Boolean(el.closest?.(`#${ROOT_ID}, #${GEOM_ID}, #${GEOM_SIDE_ID}, #${STYLE_ID}, #${DYN_STYLE_ID}`));
   }
 
-  const observer = new MutationObserver((mutations) => {
+  function isEditableInputNode(node) {
+    if (!node) return false;
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    if (!el || typeof el.closest !== 'function') return false;
+    return Boolean(
+      el.closest(
+        'textarea, input, select, [contenteditable="true"], [class*="ComposerLayoutRoot"], [class*="StandardComposer"]'
+      )
+    );
+  }
+
+  // 1. Theme MutationObserver: ONLY watches <html> and <body> own attributes (NO subtree!)
+  let lastDarkState = isDarkMode();
+  const THEME_ATTRS = ['class', 'data-theme', 'data-color-mode', 'style'];
+  const themeObserver = new MutationObserver(() => {
+    const nextDark = isDarkMode();
+    if (nextDark === lastDarkState) return;
+    lastDarkState = nextDark;
+    const darkAttr = nextDark ? '1' : '0';
+    if (rootEl) rootEl.setAttribute('data-cn-dark', darkAttr);
+    if (geomLayerEl) geomLayerEl.setAttribute('data-cn-dark', darkAttr);
+    if (geomSideEl) geomSideEl.setAttribute('data-cn-dark', darkAttr);
+    scheduleReanchor(60);
+  });
+
+  if (document.documentElement) {
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: THEME_ATTRS,
+    });
+  }
+  if (document.body) {
+    themeObserver.observe(document.body, {
+      attributes: true,
+      attributeFilter: THEME_ATTRS,
+    });
+  }
+
+  // 2. Content MutationObserver: ONLY watches active Main Chat & Side Chat scroll containers'
+  // childList & characterData (NO class or attribute observation!)
+  const contentObserver = new MutationObserver((mutations) => {
     let relevant = false;
     for (const m of mutations) {
-      if (isOwnNode(m.target)) continue;
+      if (isOwnNode(m.target) || isEditableInputNode(m.target)) continue;
       if (m.type === 'childList') {
         const changed = [...m.addedNodes, ...m.removedNodes];
-        if (changed.length > 0 && changed.every((n) => isOwnNode(n))) {
+        if (changed.length === 0) continue;
+        if (changed.every((n) => isOwnNode(n) || isEditableInputNode(n))) {
           continue;
         }
       }
@@ -3385,22 +4155,69 @@
       break;
     }
     if (relevant) {
-      const darkAttr = isDarkMode() ? '1' : '0';
-      if (rootEl) rootEl.setAttribute('data-cn-dark', darkAttr);
-      if (geomLayerEl) geomLayerEl.setAttribute('data-cn-dark', darkAttr);
       scheduleReanchor(150);
     }
   });
 
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: ['data-theme', 'class'],
+  // 3. Shallow Shell Observer (subtree: false!) to immediately rebind when Side Chat ("在侧边聊天中提问") opens/closes
+  let observedContentTargets = [];
+  let observedShellTargets = [];
+
+  const shellObserver = new MutationObserver(() => {
+    if (syncObservedContainers()) {
+      scheduleReanchor(60);
+    }
   });
 
+  function syncObservedContainers() {
+    const panes = getTranscriptPanes();
+    const nextTargets = [...panes.allRoots];
+
+    if (nextTargets.length === 0) {
+      const fallback = document.querySelector('main');
+      if (fallback) nextTargets.push(fallback);
+    }
+
+    const sameContent =
+      nextTargets.length === observedContentTargets.length &&
+      nextTargets.every((el, idx) => el === observedContentTargets[idx] && el.isConnected);
+
+    if (!sameContent) {
+      contentObserver.disconnect();
+      observedContentTargets = nextTargets;
+      for (const target of observedContentTargets) {
+        contentObserver.observe(target, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+      }
+    }
+
+    const nextShells = [];
+    for (const m of document.querySelectorAll('main')) {
+      if (isVisibleBox(m)) nextShells.push(m);
+      if (m.parentElement && m.parentElement !== document.body && !nextShells.includes(m.parentElement)) {
+        nextShells.push(m.parentElement);
+      }
+    }
+    const sameShells =
+      nextShells.length === observedShellTargets.length &&
+      nextShells.every((el, idx) => el === observedShellTargets[idx] && el.isConnected);
+
+    if (!sameShells) {
+      shellObserver.disconnect();
+      observedShellTargets = nextShells;
+      for (const sh of observedShellTargets) {
+        shellObserver.observe(sh, { childList: true });
+      }
+    }
+
+    return !sameContent;
+  }
+
   const routeInterval = setInterval(() => {
+    const containersChanged = syncObservedContainers();
     const ctx = getConversationContext();
     const snap = `${ctx.convKey}|${ctx.convTitle}`;
     if (snap !== lastRouteSnapshot) {
@@ -3409,6 +4226,8 @@
       closePopover();
       scheduleReanchor(60);
       renderDrawerIfOpen();
+    } else if (containersChanged) {
+      scheduleReanchor(60);
     }
   }, 600);
 
@@ -3418,7 +4237,13 @@
       abortController.abort();
     } catch (_) {}
     try {
-      observer.disconnect();
+      themeObserver.disconnect();
+    } catch (_) {}
+    try {
+      contentObserver.disconnect();
+    } catch (_) {}
+    try {
+      shellObserver.disconnect();
     } catch (_) {}
     clearInterval(routeInterval);
     if (reanchorTimer) clearTimeout(reanchorTimer);
@@ -3429,6 +4254,7 @@
 
     document.getElementById(ROOT_ID)?.remove();
     document.getElementById(GEOM_ID)?.remove();
+    document.getElementById(GEOM_SIDE_ID)?.remove();
     document.getElementById(STYLE_ID)?.remove();
     document.getElementById(DYN_STYLE_ID)?.remove();
 

@@ -130,6 +130,15 @@ function resolveHexForItem(it) {
   return it.color || '#CCCCFF';
 }
 
+function getCodexDialogSubGroup(it) {
+  if (it.paneKind === 'side') {
+    const title = String(it.sideTitle || '').replace(/\s+/g, ' ').trim();
+    if (title) return { key: `side:${title}`, kind: 'side', heading: `🗨️ 侧边聊天：${title}` };
+    return { key: 'side:default', kind: 'side', heading: '🗨️ 侧边聊天' };
+  }
+  return { key: 'main', kind: 'main', heading: '💬 主对话' };
+}
+
 function generateMarkdown(list) {
   const lines = [
     '# Codex 高亮与笔记汇总',
@@ -151,18 +160,35 @@ function generateMarkdown(list) {
 
   for (const [convTitle, arr] of grouped.entries()) {
     lines.push(`## ${convTitle}`, '');
+    const subGroups = new Map();
     for (const it of arr) {
-      const hex = resolveHexForItem(it);
-      const stLabel = STYLE_LABELS[it.style] || '高亮';
-      const timeStr = it.createdAt ? new Date(it.createdAt).toLocaleString('zh-CN') : '';
-      lines.push(`- **[${hex} · ${stLabel}]** ${timeStr}`);
-      for (const qLine of String(it.quote || '').split('\n')) {
-        lines.push(`  > ${qLine}`);
+      const g = getCodexDialogSubGroup(it);
+      if (!subGroups.has(g.key)) subGroups.set(g.key, { ...g, items: [] });
+      subGroups.get(g.key).items.push(it);
+    }
+    const orderedSubs = Array.from(subGroups.values()).sort((a, b) => {
+      if (a.kind === 'main' && b.kind !== 'main') return -1;
+      if (b.kind === 'main' && a.kind !== 'main') return 1;
+      const aMax = Math.max(...a.items.map((x) => x.createdAt || 0));
+      const bMax = Math.max(...b.items.map((x) => x.createdAt || 0));
+      return bMax - aMax;
+    });
+
+    for (const sub of orderedSubs) {
+      lines.push(`### ${sub.heading} (${sub.items.length})`, '');
+      for (const it of sub.items) {
+        const hex = resolveHexForItem(it);
+        const stLabel = STYLE_LABELS[it.style] || '高亮';
+        const timeStr = it.createdAt ? new Date(it.createdAt).toLocaleString('zh-CN') : '';
+        lines.push(`- **[${hex} · ${stLabel}]** ${timeStr}`);
+        for (const qLine of String(it.quote || '').split('\n')) {
+          lines.push(`  > ${qLine}`);
+        }
+        if (it.note && String(it.note).trim()) {
+          lines.push(`  - 💡 **笔记**：${String(it.note).trim()}`);
+        }
+        lines.push('');
       }
-      if (it.note && String(it.note).trim()) {
-        lines.push(`  - 💡 **笔记**：${String(it.note).trim()}`);
-      }
-      lines.push('');
     }
   }
   return lines.join('\n');
@@ -182,9 +208,7 @@ function saveItemsToDisk() {
   }
 }
 
-if (!fs.existsSync(NOTES_JSON_PATH)) {
-  saveItemsToDisk();
-}
+saveItemsToDisk();
 
 const sessions = new Map();
 

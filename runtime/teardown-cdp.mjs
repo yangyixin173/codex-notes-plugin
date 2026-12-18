@@ -24,6 +24,7 @@ async function teardownTarget(t) {
         } else {
           document.getElementById('codex-notes-plugin-root')?.remove();
           document.getElementById('codex-notes-geometry-layer')?.remove();
+          document.getElementById('codex-notes-geometry-side')?.remove();
           document.getElementById('codex-notes-plugin-style')?.remove();
           document.getElementById('codex-notes-plugin-dyn-style')?.remove();
         }
